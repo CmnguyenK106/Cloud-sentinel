@@ -1,0 +1,11 @@
+node_modules/
+dist/
+coverage/
+.run/
+*.db
+*.db-shm
+*.db-wal
+.env
+.env.local
+.env.production
+!.env.example

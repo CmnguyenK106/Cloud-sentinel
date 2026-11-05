@@ -1,0 +1,7 @@
+.env
+.env.*
+!.env.example
+colab-llm-node/
+asd_ste100_basic_rules.md
+specification-vn.md
+specification.md

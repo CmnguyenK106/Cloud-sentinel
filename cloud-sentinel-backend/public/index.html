@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark">
+    <meta name="theme-color" content="#071018">
+    <title>Cloud Sentinel</title>
+    <link rel="stylesheet" href="/style.css">
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <div class="ambient" aria-hidden="true"></div>
+
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">CS</span>
+        <div>
+          <h1>Cloud Sentinel</h1>
+          <p>Autonomous log triage</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <span id="connection" class="connection offline" role="status">
+          <span class="dot" aria-hidden="true"></span>
+          <span id="connection-label">Offline</span>
+        </span>
+        <button id="refresh-btn" class="btn ghost" type="button">Refresh</button>
+        <button id="logout-btn" class="btn ghost hidden" type="button">Sign out</button>
+      </div>
+    </header>
+
+    <main>
+      <section id="login-view" class="login-view hidden">
+        <form id="login-form" class="login-card">
+          <p class="eyebrow">Operator access</p>
+          <h2>Sign in to Sentinel</h2>
+          <p class="muted">Enter the API token for this instance. The token stays in an HttpOnly session cookie.</p>
+          <label for="token">API token</label>
+          <input id="token" name="token" type="password" autocomplete="current-password" spellcheck="false" required>
+          <p id="login-error" class="form-error" role="alert"></p>
+          <button id="login-btn" class="btn primary full" type="submit">Sign in</button>
+        </form>
+      </section>
+
+      <div id="app-view" class="app-view hidden">
+        <section class="hero">
+          <div>
+            <p class="eyebrow">Operations overview</p>
+            <h2>Threat posture</h2>
+            <p class="muted">Live host telemetry and model triage results.</p>
+          </div>
+          <button id="trigger-btn" class="btn primary" type="button">Run analysis now</button>
+        </section>
+
+        <section class="telemetry-grid" aria-label="Host telemetry">
+          <article class="metric">
+            <span class="metric-label">CPU load 1m</span>
+            <strong id="telemetry-cpu">--</strong>
+            <span class="metric-hint">System load average</span>
+          </article>
+          <article class="metric">
+            <span class="metric-label">Memory used</span>
+            <strong id="telemetry-ram">--</strong>
+            <span class="metric-hint">Physical RAM</span>
+          </article>
+          <article class="metric">
+            <span class="metric-label">Uptime</span>
+            <strong id="telemetry-uptime">--</strong>
+            <span class="metric-hint">Host runtime</span>
+          </article>
+          <article class="metric">
+            <span class="metric-label">Environment</span>
+            <strong id="telemetry-env">--</strong>
+            <span class="metric-hint">Runtime mode</span>
+          </article>
+          <article class="metric metadata">
+            <span class="metric-label">Cloud metadata</span>
+            <dl>
+              <div><dt>Shape</dt><dd id="telemetry-shape">--</dd></div>
+              <div><dt>Instance</dt><dd id="telemetry-instance">--</dd></div>
+              <div><dt>Domain</dt><dd id="telemetry-ad">--</dd></div>
+            </dl>
+          </article>
+          <article class="metric">
+            <span class="metric-label">Last update</span>
+            <strong id="telemetry-updated">--</strong>
+            <span class="metric-hint">Dashboard refresh</span>
+          </article>
+          <article class="metric">
+            <span class="metric-label">Inference node</span>
+            <strong id="llm-node-status">--</strong>
+            <span class="metric-hint" id="llm-node-model">Not checked</span>
+          </article>
+        </section>
+
+        <section class="panel">
+          <div class="panel-header">
+            <div>
+              <h3>Incident timeline</h3>
+              <p class="muted">Newest model assessments first.</p>
+            </div>
+            <span id="incident-count" class="count">0 incidents</span>
+          </div>
+          <div id="timeline" class="timeline"></div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-header">
+            <div>
+              <h3>Forensics</h3>
+              <p class="muted">Indicators of compromise from stored incidents.</p>
+            </div>
+            <span id="forensics-count" class="count">0 indicators</span>
+          </div>
+          <div class="filters">
+            <label class="search-field">
+              <span class="sr-only">Search indicators</span>
+              <input id="search" type="search" placeholder="Search IP, account, path, or summary" autocomplete="off">
+            </label>
+            <label>
+              <span class="sr-only">Filter by severity</span>
+              <select id="severity-filter">
+                <option value="">All severities</option>
+                <option value="CRITICAL">Critical</option>
+                <option value="HIGH">High</option>
+                <option value="MEDIUM">Medium</option>
+                <option value="LOW">Low</option>
+              </select>
+            </label>
+          </div>
+          <div class="table-wrap">
+            <table class="forensics-table">
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Severity</th>
+                  <th>Category</th>
+                  <th>Source IP</th>
+                  <th>Account</th>
+                  <th>Path</th>
+                  <th>Incident</th>
+                </tr>
+              </thead>
+              <tbody id="forensics-body"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <footer class="footer">
+          <span>Cloud Sentinel</span>
+          <span id="footer-status">Connecting</span>
+        </footer>
+      </div>
+    </main>
+
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  </body>
+</html>
