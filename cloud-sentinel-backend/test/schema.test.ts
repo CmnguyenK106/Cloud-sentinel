@@ -53,6 +53,22 @@ describe("TriageEvaluationSchema", () => {
     ).toThrow();
   });
 
+  it("accepts empty account and path values", () => {
+    const parsed = TriageEvaluationSchema.parse({
+      ...validEvaluation,
+      iocs: [
+        {
+          source_ip: "185.220.101.45",
+          target_account: "",
+          queried_path: "",
+        },
+      ],
+    });
+
+    expect(parsed.iocs[0]?.target_account).toBe("");
+    expect(parsed.iocs[0]?.queried_path).toBe("");
+  });
+
   it("rejects an invalid IoC", () => {
     expect(() =>
       TriageEvaluationSchema.parse({

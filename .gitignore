@@ -5,3 +5,26 @@ colab-llm-node/
 asd_ste100_basic_rules.md
 specification-vn.md
 specification.md
+
+# Local-only context, notes, and tooling
+AI_CONTEXT.md
+DEPLOY-CONTEXT.md
+BACKEND_SPEC.md
+architecture/
+.serena/
+.playwright-mcp/
+.github/modernize/
+
+# Local log node output
+cloud-sentinel-backend/mock_logs/*.db
+
+# AWS bootstrap scripts and Terraform secrets/state stay local
+deploy/aws/
+deploy/terraform/.terraform/
+deploy/terraform/.build/
+deploy/terraform/*.tfstate
+deploy/terraform/*.tfstate.*
+deploy/terraform/*.tfvars
+deploy/terraform/*.tfplan
+deploy/terraform/*.pid
+deploy/terraform/server.log

@@ -12,8 +12,8 @@ export const SeveritySchema = z.enum(["LOW", "MEDIUM", "HIGH", "CRITICAL"]);
 export const IoCSchema = z
   .object({
     source_ip: z.string().min(1).max(128),
-    target_account: z.string().min(1).max(256),
-    queried_path: z.string().min(1).max(2048),
+    target_account: z.string().max(256),
+    queried_path: z.string().max(2048),
   })
   .strict();
 

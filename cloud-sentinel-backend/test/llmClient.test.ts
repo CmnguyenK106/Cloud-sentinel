@@ -91,6 +91,47 @@ describe("createHttpLlmClient", () => {
     expect(fetchImpl).toHaveBeenCalledOnce();
   });
 
+  it("supports DeepSeek JSON object mode and a custom chat path", async () => {
+    const fetchImpl = vi.fn(
+      async (input: string | URL | Request, init?: RequestInit) => {
+        expect(String(input)).toBe(
+          "https://api.deepseek.com/chat/completions",
+        );
+        const body = JSON.parse(String(init?.body)) as {
+          response_format: { type: string };
+          thinking: { type: string };
+          reasoning_effort: string;
+          max_tokens: number;
+          messages: Array<{ role: string; content: string }>;
+        };
+        expect(body.response_format.type).toBe("json_object");
+        expect(body.thinking.type).toBe("enabled");
+        expect(body.reasoning_effort).toBe("high");
+        expect(body.max_tokens).toBe(2_048);
+        expect(body.messages[0]?.content).toContain("Example JSON");
+        return completion(evaluation);
+      },
+    );
+
+    const client = createHttpLlmClient({
+      baseUrl: "https://api.deepseek.com",
+      apiKey: "deepseek-key",
+      model: "deepseek-flash",
+      chatPath: "/chat/completions",
+      responseFormat: "json_object",
+      thinking: "enabled",
+      reasoningEffort: "high",
+      timeoutMs: 1_000,
+      maxRetries: 0,
+      logger: silentLogger,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+
+    await expect(client.evaluate({ telemetry, logs: "logs" })).resolves.toEqual(
+      evaluation,
+    );
+  });
+
   it("retries a server error", async () => {
     const fetchImpl = vi
       .fn()
@@ -222,6 +263,35 @@ describe("createLlmStatusChecker", () => {
     expect(status.model).toBe("drawais/Qwen3.5-9B-AWQ-INT4");
     expect(status.latency_ms).toBeGreaterThanOrEqual(0);
     expect(fetchImpl).toHaveBeenCalledOnce();
+  });
+
+  it("uses the configured models path", async () => {
+    const fetchImpl = vi.fn(
+      async (input: string | URL | Request) => {
+        expect(String(input)).toBe("https://api.deepseek.com/models");
+        return new Response(
+          JSON.stringify({ data: [{ id: "deepseek-flash" }] }),
+          {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          },
+        );
+      },
+    );
+
+    const check = createLlmStatusChecker({
+      baseUrl: "https://api.deepseek.com",
+      apiKey: "deepseek-key",
+      model: "deepseek-flash",
+      modelsPath: "/models",
+      cacheTtlMs: 0,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+
+    await expect(check()).resolves.toMatchObject({
+      reachable: true,
+      model: "deepseek-flash",
+    });
   });
 
   it("reports an unreachable endpoint", async () => {

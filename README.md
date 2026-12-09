@@ -1,172 +1,122 @@
 # Cloud Sentinel
 
-Cloud Sentinel is an autonomous log triage and security SRE assistant.
-It reads host authentication logs and web access logs.
-It sanitizes the log window on the host.
-It sends the sanitized window and host telemetry to a remote LLM.
-It stores a structured threat evaluation and shows it in a web dashboard.
+Cloud Sentinel is a small, self-hosted security triage service. It tails SSH
+authentication and web access logs, batches the interesting lines, asks an LLM
+for a strict JSON verdict, validates that verdict, and shows the resulting
+incidents on a light web dashboard.
 
-The host agent is read-only. It has no shell execution path.
-Model output cannot run commands on the host.
+It is built for one host. There is no agent to install and no shell execution:
+the service only reads log files and speaks HTTP.
 
-## Status
-
-| Part | Status |
-| :--- | :--- |
-| TypeScript backend | Implemented |
-| Static web dashboard | Implemented |
-| Local mock LLM mode | Implemented |
-| Kaggle T4 vLLM node | Implemented as a notebook |
-| Docker and Compose | Not implemented |
-| OCI production deployment | Not implemented |
-| Legacy Colab setup | Placeholder only |
-
-## Architecture
-
-```text
-AUTH_LOG + ACCESS_LOG
+```
+auth.log / access.log
         |
         v
-16 KB tail reader
+read-only tailer -> sanitizer -> batcher -> window hash
         |
         v
-Regex sanitizer
+single-flight triage -> LLM (DeepSeek or mock) -> strict JSON
         |
         v
-SHA-256 window hash
-        |
-        v
-Single-flight triage service
-        |
-        v
-OpenAI-compatible HTTPS request
-        |
-        v
-Kaggle T4 vLLM node
-        |
-        v
-Zod-validated JSON
-        |
-        +--> SQLite WAL store
-        +--> SSE stream
-        +--> Web dashboard
-        +--> Discord or Slack webhook
+Zod validation -> SQLite WAL -> SSE -> dashboard
+                             |
+                             +--> webhook alerts
 ```
 
-The backend serves the API, the SSE stream, and the static dashboard.
-The dashboard has no separate process.
+Current test suite: 108 tests passing across 11 files.
 
-## Repository Layout
+## Features
+
+| Area | Details |
+| --- | --- |
+| Log ingestion | Incremental tail with byte offsets, rotation handling, read-only access |
+| Sanitizing | Redacts tokens, cookies, e-mail addresses, and secrets before any LLM call |
+| Batching | Triggers on line count or elapsed time |
+| Deduplication | SHA-256 window hash prevents re-analysing the same lines |
+| Single-flight | One analysis at a time, with a minimum interval between calls |
+| LLM | OpenAI-compatible chat endpoint, DeepSeek by default, strict JSON output |
+| Validation | Zod schema on every model response, with bounded retries |
+| Storage | SQLite WAL, configurable retention |
+| UI | Static HTML/CSS/JS dashboard, SSE for live logs and incidents |
+| Alerts | Discord or Slack webhook on HIGH and CRITICAL |
+| Telemetry | Host metrics plus AWS EC2 IMDSv2 metadata |
+| Auth | Operator token, HttpOnly cookie, login rate limiting |
+
+## Repository layout
 
 ```text
-assignment/
-├── README.md
-├── specification.md              Original English specification
-├── specification-vn.md           Vietnamese specification
-├── BACKEND_SPEC.md               Backend design document
-├── asd_ste100_basic_rules.md     Writing rules
-├── cloud-sentinel-backend/       Node.js backend and dashboard
-│   ├── src/                      TypeScript source
-│   ├── public/                   Static dashboard
-│   ├── test/                     Vitest tests
-│   ├── scripts/                  Mock LLM and log seed scripts
-│   ├── mock_logs/                Local test logs
-│   ├── .env.example              Configuration template
-│   └── .env.local                Local configuration, ignored by Git
-├── kaggle-llm-node/              Kaggle inference node
-│   ├── cloud_sentinel_kaggle.ipynb
-│   └── vllm.log                  Last downloaded vLLM log
-└── colab-llm-node/               Legacy placeholder
+Cloud-Sentinel/
+  cloud-sentinel-backend/
+    src/                 API, collector, triage, LLM client, storage
+    public/              Static dashboard (no build step)
+    scripts/             Mock LLM, log node simulator, log seeder
+    test/                Vitest suite
+    .env.example         Development configuration
+  deploy/terraform/      AWS infrastructure (secrets and state stay local)
+  kaggle-llm-node/       Optional notebook for a hosted model
+  README.md
 ```
+
+`deploy/aws/` (host bootstrap scripts) and Terraform variables and state are
+intentionally not committed. They contain host-specific values and secrets.
 
 ## Requirements
 
-Local backend:
-
 - Node.js 22 or newer
-- npm 10 or newer
-- Windows, Linux, or macOS
+- npm
+- A DeepSeek API key, or the bundled mock LLM for offline work
+- Optional: an AWS account for the Terraform deployment
 
-Kaggle node:
+## Quick start: local demo mode
 
-- Kaggle account with GPU access
-- NVIDIA T4 x2 runtime
-- Internet enabled
-- Hugging Face token in Kaggle Secrets
-- vLLM API key in Kaggle Secrets
-
-## Quick Start: Local Mock Mode
-
-Use this mode to test the backend and dashboard without Kaggle.
+The demo uses a mock LLM and a log node that writes synthetic traffic, so no API
+key and no root access are needed.
 
 ### 1. Install
 
 ```bash
 cd cloud-sentinel-backend
-npm install
+npm ci
 ```
 
 ### 2. Configure
 
-Use `cloud-sentinel-backend/.env.local`.
-The current file may point to Kaggle.
-For local mock mode, set these values:
-
-```ini
-NODE_ENV=development
-HOST=127.0.0.1
-PORT=8501
-LOG_LEVEL=info
-
-AUTH_LOG_PATH=./mock_logs/auth.log
-ACCESS_LOG_PATH=./mock_logs/access.log
-DB_PATH=./sentinel_local.db
-SLIDING_WINDOW_LINES=25
-TAIL_BYTES=16384
-POLL_INTERVAL_MS=60000
-RETENTION_DAYS=30
-
-LLM_MODE=mock
-LLM_BASE_URL=http://127.0.0.1:8000
-LLM_MODEL=mock-sentinel
-LLM_API_KEY=
-LLM_TIMEOUT_MS=30000
-LLM_MAX_RETRIES=1
-
-API_AUTH_TOKEN=local-dev-token
-CORS_ORIGINS=
-WEBHOOK_URL=
-WEBHOOK_FORMAT=discord
-
-IMDS_ENABLED=false
-OCI_INSTANCE_ID=local-laptop-sim
-OCI_SHAPE=VM.Standard.A1.Flex (Sim)
-OCI_AD=LOCAL-AD-1
+```bash
+cp .env.example .env.local        # Windows: copy .env.example .env.local
 ```
 
-`API_AUTH_TOKEN` is the dashboard login token.
-The sample local file uses `local-dev-token`.
-Change it for any shared environment.
+The defaults are enough for the demo:
 
-Do not commit `.env.local`.
+```ini
+LLM_MODE=mock
+LLM_BASE_URL=http://127.0.0.1:8000
+LOG_NODE_URL=http://127.0.0.1:9100
+AUTH_LOG_PATH=./mock_logs/auth.log
+ACCESS_LOG_PATH=./mock_logs/access.log
+```
+
+`ENV_FILE` defaults to `.env.local`, so that file is loaded automatically.
 
 ### 3. Start the mock LLM
 
-Open terminal 1:
-
 ```bash
-cd cloud-sentinel-backend
 npm run mock:llm
 ```
 
-The mock LLM listens on `http://127.0.0.1:8000`.
+Listens on `http://127.0.0.1:8000` and returns schema-valid verdicts.
 
-### 4. Start the backend
-
-Open terminal 2:
+### 4. Start the log node
 
 ```bash
-cd cloud-sentinel-backend
+npm run log:node
+```
+
+Listens on `http://127.0.0.1:9100`, writes to `mock_logs/`, and exposes the
+scenario, rate, pause, and resume controls used by the dashboard.
+
+### 5. Start the backend
+
+```bash
 npm run dev
 ```
 
@@ -176,377 +126,164 @@ Open:
 http://127.0.0.1:8501
 ```
 
-Sign in with the value of `API_AUTH_TOKEN`.
-The local sample value is `local-dev-token`.
+Local authentication is off when `API_AUTH_TOKEN` is empty, and the server logs
+a warning about it. Set `API_AUTH_TOKEN` to a value of 16 or more characters to
+require a login, then use that value as the dashboard token.
 
-### 5. Create incidents
+### 6. Generate and seed traffic
 
-The sample logs contain a brute-force scenario.
-Click **Run analysis now**.
-The mock LLM returns a structured result.
-
-The **Incident timeline** shows the new card.
-The **Forensics** table shows the indicators of compromise.
-The **Inference node** card shows the mock LLM status.
-
-### 6. Seed other scenarios
+Use the node card in the dashboard to pick a scenario and rate, or load a static
+set of lines:
 
 ```bash
-npm run seed:logs -- a
-npm run seed:logs -- b
-npm run seed:logs -- c
+npm run seed:logs
 ```
 
-- Scenario A: SSH brute force
-- Scenario B: Web path probing
-- Scenario C: Normal traffic
+### 7. Stop
 
-`seed:logs` replaces the two log files by default.
-Add `--append` to keep old lines:
+Press `Ctrl+C` in each terminal. The SQLite file lives at `DB_PATH`
+(`./sentinel_local.db` by default) and is safe to delete.
 
-```bash
-npm run seed:logs -- b --append
+## Using real host logs
+
+Point the service at the real files and disable the simulator:
+
+```ini
+AUTH_LOG_PATH=/var/log/auth.log
+ACCESS_LOG_PATH=/var/log/nginx/access.log
+LOG_NODE_URL=
+LOG_START_AT=end
 ```
 
-### 7. Stop local services
+Run the service as a user that can read those files. On Debian and Ubuntu the
+`adm` group is usually enough. The service never writes to the logs.
 
-If you used `npm run dev`, press `Ctrl+C` in that terminal.
-If you used the background start scripts, use the PID files:
+With `LOG_NODE_URL` empty the dashboard shows `Host logs` and hides the
+generator controls.
 
-```powershell
-cd cloud-sentinel-backend
-Stop-Process -Id (Get-Content .run\backend.pid) -Force
-Stop-Process -Id (Get-Content .run\mock.pid) -Force -ErrorAction SilentlyContinue
-```
-
-The frontend stops with the backend.
-Close the browser tab.
-
-## Kaggle LLM Node
-
-The notebook is:
-
-```text
-kaggle-llm-node/cloud_sentinel_kaggle.ipynb
-```
-
-### 1. Create the Kaggle runtime
-
-1. Open Kaggle.
-2. Create a notebook.
-3. Import the notebook file.
-4. Select **GPU T4 x2**.
-5. Enable **Internet**.
-
-### 2. Add secrets
-
-Add these in **Kaggle -> Add-ons -> Secrets**:
-
-- `VLLM_API_KEY`
-- `HF_TOKEN`
-
-The notebook also creates a random API key when `VLLM_API_KEY` is absent.
-
-### 3. Run the cells
-
-Run the cells in order:
-
-1. Check runtime.
-2. Install vLLM and cloudflared.
-3. Set model and API key.
-4. Verify the model ID.
-5. Start vLLM.
-6. Start the tunnel.
-7. Test the public endpoint.
-8. Run **Monitor requests and keep the session alive**.
-
-The install cell pins:
-
-- vLLM `0.32.0`
-- TorchAudio `2.11.0+cu130`
-- TorchVision `0.28.0+cu130`
-
-This fixes the TorchAudio CUDA mismatch on Kaggle.
-
-The vLLM start cell uses:
-
-- `drawais/Qwen3.5-9B-AWQ-INT4`
-- `float16`
-- `compressed-tensors`
-- `--enforce-eager`
-- `--enable-log-requests`
-- `start_new_session=True`
-
-`start_new_session=True` detaches vLLM and cloudflared from the notebook process group.
-Stopping the monitor cell will not kill them.
-
-### 4. Connect the backend to Kaggle
-
-The tunnel cell prints:
-
-```text
-TUNNEL_URL=https://name.trycloudflare.com
-API_KEY=...
-```
-
-Set these in `cloud-sentinel-backend/.env.local`:
+## Using DeepSeek
 
 ```ini
 LLM_MODE=remote
-LLM_MODEL=drawais/Qwen3.5-9B-AWQ-INT4
-LLM_BASE_URL=https://name.trycloudflare.com
-LLM_API_KEY=...
+LLM_BASE_URL=https://api.deepseek.com
+LLM_CHAT_PATH=/chat/completions
+LLM_MODELS_PATH=/models
+LLM_MODEL=deepseek-flash
+LLM_API_KEY=<your key>
+LLM_RESPONSE_FORMAT=json_object
+LLM_THINKING=enabled
+LLM_REASONING_EFFORT=high
+LLM_MAX_TOKENS=2048
 ```
 
-Keep `API_AUTH_TOKEN` unchanged.
+Notes:
 
-Restart the backend after the change:
+- DeepSeek uses `/chat/completions` and `/models`, not the `/v1/` variants.
+- JSON mode requires the word "json" and an example in the prompt; the client
+  adds both automatically when `LLM_RESPONSE_FORMAT=json_object`.
+- Thinking mode is optional. `deepseek-flash` accepts `json_object` with
+  thinking enabled, at the cost of roughly 4 to 6 seconds per analysis instead
+  of about 1.3 seconds.
+- Reasoning tokens count against `max_tokens`. The client raises the limit to at
+  least 2048 whenever thinking is enabled.
+- The model's `reasoning_content` is not stored or displayed. Only the validated
+  JSON verdict is kept.
+- The API key stays on the server. It is never sent to the browser.
 
-```bash
-cd cloud-sentinel-backend
-npm run build
-npm start
-```
+## Configuration
 
-The **Inference node** card must show `Online`.
-You can also check:
-
-```bash
-curl -H "Authorization: Bearer <API_AUTH_TOKEN>" http://127.0.0.1:8501/api/llm/status
-```
-
-### 5. Monitor backend requests
-
-Run **Monitor requests and keep the session alive**.
-The cell:
-
-- Prints `KAGGLE_NODE_ALIVE ok` every 60 seconds.
-- Prints `Received request` and `Generated response` lines.
-- Shows `DOWN ...` when the tunnel is unreachable.
-- Runs for up to 12 hours.
-
-Click **Run analysis now** in the local dashboard.
-The Kaggle cell must show the new request.
-
-### Model fallback
-
-The official `Qwen/Qwen3.5-9B-Instruct-AWQ` ID does not exist.
-The notebook uses a community 4-bit build.
-
-If the Qwen3.5 model fails on the T4, use:
-
-```text
-Qwen/Qwen3-8B-AWQ
-```
-
-Set the vLLM quantization flag to:
-
-```text
---quantization awq_marlin
-```
-
-## Backend Configuration
-
-| Variable | Purpose | Local default |
-| :--- | :--- | :--- |
+| Variable | Purpose | Default |
+| --- | --- | --- |
 | `NODE_ENV` | Runtime mode | `development` |
 | `HOST` | Listen address | `127.0.0.1` |
 | `PORT` | HTTP port | `8501` |
 | `AUTH_LOG_PATH` | SSH authentication log | `./mock_logs/auth.log` |
 | `ACCESS_LOG_PATH` | Web access log | `./mock_logs/access.log` |
 | `DB_PATH` | SQLite file | `./sentinel_local.db` |
-| `SLIDING_WINDOW_LINES` | Lines per log file | `25` |
-| `TAIL_BYTES` | Tail read size | `16384` |
-| `POLL_INTERVAL_MS` | Background poll interval | `60000` |
-| `RETENTION_DAYS` | Database retention | `30` |
+| `BATCH_MAX_LINES` | Line count that triggers a batch | `40` |
+| `BATCH_MAX_WAIT_MS` | Time that triggers a batch | `10000` |
+| `ANALYSIS_MIN_INTERVAL_MS` | Minimum gap between LLM calls | `30000` |
+| `LIVE_LOG_LINES` | Live log ring size | `300` |
+| `LOG_START_AT` | Start at `end` or `beginning` of a file | `end` |
+| `LOG_NODE_URL` | Log node control URL, empty on a real host | `http://127.0.0.1:9100` |
 | `LLM_MODE` | `mock` or `remote` | `mock` |
 | `LLM_BASE_URL` | OpenAI-compatible base URL | `http://127.0.0.1:8000` |
-| `LLM_MODEL` | Served model name | `mock-sentinel` |
-| `LLM_API_KEY` | Bearer key for the LLM node | empty |
-| `LLM_TIMEOUT_MS` | LLM request timeout | `120000` |
-| `LLM_MAX_RETRIES` | Retry count | `2` |
-| `API_AUTH_TOKEN` | Dashboard and API token | `local-dev-token` |
+| `LLM_MODEL` | Model name | `mock-sentinel` |
+| `LLM_RESPONSE_FORMAT` | `json_schema` or `json_object` | `json_schema` |
+| `LLM_THINKING` | `default`, `enabled`, or `disabled` | `default` |
+| `LLM_REASONING_EFFORT` | `default`, `low`, `high`, or `max` | `default` |
+| `LLM_MAX_TOKENS` | Output token cap | `512` |
+| `API_AUTH_TOKEN` | Operator token, empty disables auth | empty |
 | `WEBHOOK_URL` | Discord or Slack webhook | empty |
-| `WEBHOOK_FORMAT` | `discord` or `slack` | `discord` |
-| `IMDS_ENABLED` | Query OCI metadata | `false` on local |
-
-Production requires `API_AUTH_TOKEN` with at least 16 characters.
-Remote mode requires a valid `LLM_BASE_URL` and an `LLM_API_KEY` with at least 8 characters.
+| `CLOUD_PROVIDER` | `local`, `aws`, or `oci` | `local` |
+| `IMDS_ENABLED` | Read EC2 IMDSv2 telemetry | `false` |
 
 ## API
 
-All data routes use the API token.
-Send the token as a bearer header or use the session cookie from `POST /api/session`.
+All routes except the health checks require the session cookie or a bearer
+token when authentication is enabled.
 
-| Method | Path | Purpose | Auth |
-| :--- | :--- | :--- | :--- |
-| `GET` | `/healthz` | Liveness | No |
-| `GET` | `/readyz` | Database and config readiness | No |
-| `GET` | `/api/llm/status` | LLM reachability and model status | Yes |
-| `POST` | `/api/session` | Create a session cookie | No |
-| `DELETE` | `/api/session` | Clear the session cookie | No |
-| `GET` | `/api/dashboard` | Telemetry, incidents, forensics | Yes |
-| `GET` | `/api/incidents` | Filter and search incidents | Yes |
-| `POST` | `/api/triage/trigger` | Run one forced analysis | Yes |
-| `GET` | `/api/stream` | SSE incident stream | Yes |
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/healthz` | Liveness |
+| `GET` | `/readyz` | Readiness, including database |
+| `GET` | `/api` | Service metadata |
+| `POST` | `/api/session` | Exchange the operator token for a cookie |
+| `DELETE` | `/api/session` | Sign out |
+| `GET` | `/api/dashboard` | Telemetry, incidents, and forensics |
+| `GET` | `/api/incidents` | Incident list |
+| `GET` | `/api/llm/status` | Model, endpoint host, thinking mode, latency |
+| `GET` | `/api/logs/status` | Tailer and node status |
+| `GET` | `/api/logs/recent` | Recent sanitized lines |
+| `GET` | `/api/logs/stream` | Live log SSE |
+| `GET` | `/api/stream` | Incident and state SSE |
+| `POST` | `/api/logs/scenario` | Switch the demo scenario |
+| `POST` | `/api/logs/rate` | Change the demo line rate |
+| `POST` | `/api/logs/pause` | Pause the demo generator |
+| `POST` | `/api/logs/resume` | Resume the demo generator |
+| `POST` | `/api/triage/trigger` | Run an analysis immediately |
 
-Example:
-
-```bash
-curl -s http://127.0.0.1:8501/healthz
-curl -s -H "Authorization: Bearer $API_AUTH_TOKEN" http://127.0.0.1:8501/api/dashboard
-```
-
-## Dashboard
-
-The dashboard has:
-
-- Operator login
-- CPU, RAM, uptime, and environment telemetry
-- OCI shape, instance, and availability domain
-- LLM node status and model
-- Incident timeline with severity colors
-- IoC cards
-- Recommended mitigations
-- Sanitized log viewer
-- Searchable forensics table
-- Severity filter
-- Manual **Run analysis now** button
-- Live SSE updates
-- Automatic refresh every 30 seconds
-
-## Database
-
-SQLite uses WAL mode.
-The database file is `sentinel_local.db`.
-The `-wal` and `-shm` files are part of the database.
-Do not delete them while the backend runs.
-
-Read recent incidents:
-
-```bash
-sqlite3 -header -column sentinel_local.db \
-  "SELECT id, timestamp, threat_category, severity, latency_ms, summary FROM incidents ORDER BY id DESC LIMIT 10;"
-```
-
-Read the full JSON for one incident:
-
-```bash
-sqlite3 -json sentinel_local.db "SELECT * FROM incidents WHERE id = 5;"
-```
-
-Show the schema:
-
-```bash
-sqlite3 sentinel_local.db ".schema incidents"
-```
-
-Back up the database:
-
-```bash
-sqlite3 sentinel_local.db ".backup 'sentinel_backup.db'"
-```
-
-## Tests and Checks
+## Tests
 
 ```bash
 cd cloud-sentinel-backend
 npm run typecheck
 npm test
 npm run build
-npm run start
 ```
 
-The current test suite covers:
+## Deployment
 
-- Config validation
-- LLM JSON schema
-- SQLite repository
-- Tail reader
-- Sanitizer
-- SHA-256 window hash
-- Telemetry
-- HTTP client
-- LLM status checker
-- Triage single-flight and deduplication
-- Webhook formats
-- API, auth, rate limits, SSE, and static files
+The reference deployment is a single EC2 instance managed by Terraform:
 
-## Security
+- One `t3.micro` instance in a public subnet, no NAT gateway.
+- CloudFront terminates TLS on its default certificate, so no domain and no
+  certificate renewal are required.
+- Nginx listens on plain HTTP 80 as the CloudFront origin. The security group
+  accepts that port only from the AWS-managed CloudFront origin-facing prefix
+  list. The backend stays on `127.0.0.1:8501`.
+- Secrets live in SSM Parameter Store and are fetched at boot.
+- SQLite backups go to a private S3 bucket, sanitized service logs go to
+  CloudWatch, and the operator token is required at the edge-facing UI.
+- SSM Session Manager and port forwarding provide admin access without SSH.
 
-- The backend does not import `child_process`.
-- The backend reads logs in read-only mode.
-- The sanitizer removes tokens, cookies, passwords, JWTs, AWS keys, emails, and URL passwords.
-- Source IP addresses stay in the data because they are IoCs.
-- LLM output is validated with Zod before storage.
-- SQLite stores only sanitized logs.
-- `API_AUTH_TOKEN` protects the API and dashboard.
-- `LLM_API_KEY` protects the Kaggle endpoint.
-- Cloudflare Quick Tunnel is public. Keep the LLM API key secret.
-- `.env.local` is ignored by Git. Never commit it.
+Terraform lives in `deploy/terraform/`. Variables, state, and the host bootstrap
+scripts are deliberately excluded from this repository.
 
-## Troubleshooting
+## Security model
 
-### The dashboard shows LLM Offline
+- The collector only reads logs. There is no `child_process`, no `eval`, and no
+  remote command execution anywhere in the backend.
+- Log lines are sanitized before they leave the host.
+- The operator token protects the dashboard; cookies are `HttpOnly` and
+  `SameSite=Strict`, and `Secure` in production.
+- Login attempts are rate limited in the application and again at Nginx.
+- The dashboard never receives the LLM API key.
 
-Check the Kaggle node first:
+## Limitations
 
-```bash
-curl -H "Authorization: Bearer <LLM_API_KEY>" <LLM_BASE_URL>/v1/models
-```
-
-If the response is `HTTP 530`, the tunnel is down.
-Run the Kaggle tunnel cell again.
-Copy the new URL to `.env.local`.
-Restart the backend.
-
-### The backend still uses the mock LLM
-
-Open `.env.local`.
-Confirm:
-
-```ini
-LLM_MODE=remote
-LLM_BASE_URL=https://name.trycloudflare.com
-LLM_API_KEY=...
-```
-
-Restart the backend.
-The backend reads the file only at startup.
-
-### PyTorch and TorchAudio CUDA mismatch
-
-Use the notebook install cell.
-It installs TorchAudio and TorchVision builds for CUDA 13.0.
-
-### `unrecognized arguments: --disable-log-requests`
-
-vLLM 0.32.0 removed this flag.
-Use the current notebook start cell.
-It uses `--enable-log-requests` instead.
-
-### The dashboard returns 401
-
-Use the value of `API_AUTH_TOKEN` from `.env.local`.
-The session expires after 12 hours.
-
-### The Kaggle session stops
-
-Kaggle sessions have a 12-hour limit.
-The Quick Tunnel URL changes after a new session.
-Update `LLM_BASE_URL` and restart the backend.
-
-## Current Limits
-
-- Docker and OCI deployment are not done.
-- Kaggle Quick Tunnel URLs are temporary.
-- The Qwen3.5 9B AWQ build currently runs on the T4. Keep the fallback model for compatibility issues.
-- The dashboard is a single static page. It has no build step.
-- The backend runs one process. The single-flight guard does not coordinate multiple replicas.
-
-## Documents
-
-- [Original specification](specification.md)
-- [Vietnamese specification](specification-vn.md)
-- [Backend specification](BACKEND_SPEC.md)
-- [Writing rules](asd_ste100_basic_rules.md)
+- This is a single-host design with SQLite, not a clustered SIEM.
+- The log node simulator is a demo tool, not a real SSH or Nginx server.
+- Webhook delivery needs a confirmed endpoint; failures are logged, not retried
+  indefinitely.
+- The model's reasoning text is discarded; only the structured verdict is kept.

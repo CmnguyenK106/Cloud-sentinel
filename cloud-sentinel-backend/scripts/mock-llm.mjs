@@ -81,7 +81,25 @@ function classify(text) {
 }
 
 const server = http.createServer((request, response) => {
-  if (request.method !== "POST" || request.url !== "/v1/chat/completions") {
+  if (
+    request.method === "GET" &&
+    (request.url === "/models" || request.url === "/v1/models")
+  ) {
+    response.writeHead(200, { "Content-Type": "application/json" });
+    response.end(
+      JSON.stringify({
+        object: "list",
+        data: [{ id: "mock-sentinel", object: "model", owned_by: "local" }],
+      }),
+    );
+    return;
+  }
+
+  if (
+    request.method !== "POST" ||
+    (request.url !== "/v1/chat/completions" &&
+      request.url !== "/chat/completions")
+  ) {
     response.writeHead(404, { "Content-Type": "application/json" });
     response.end(JSON.stringify({ error: "not_found" }));
     return;

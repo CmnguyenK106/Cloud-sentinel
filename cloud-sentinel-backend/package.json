@@ -15,10 +15,11 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "mock:llm": "node scripts/mock-llm.mjs",
+    "log:node": "node scripts/log-node.mjs",
     "seed:logs": "node scripts/seed-logs.mjs"
   },
   "dependencies": {
-    "@hono/node-server": "^1.13.7",
+    "@hono/node-server": "^2.1.11",
     "better-sqlite3": "^11.7.0",
     "dotenv": "^16.4.7",
     "hono": "^4.6.14",

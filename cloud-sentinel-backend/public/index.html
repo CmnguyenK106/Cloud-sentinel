@@ -3,8 +3,8 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="color-scheme" content="dark">
-    <meta name="theme-color" content="#071018">
+    <meta name="color-scheme" content="light">
+    <meta name="theme-color" content="#f3f7f6">
     <title>Cloud Sentinel</title>
     <link rel="stylesheet" href="/style.css">
     <script src="/app.js" defer></script>
@@ -17,13 +17,17 @@
         <span class="brand-mark" aria-hidden="true">CS</span>
         <div>
           <h1>Cloud Sentinel</h1>
-          <p>Autonomous log triage</p>
+          <p>Live node telemetry and AI triage</p>
         </div>
       </div>
       <div class="topbar-actions">
-        <span id="connection" class="connection offline" role="status">
+        <span id="connection" class="status-pill offline" role="status">
           <span class="dot" aria-hidden="true"></span>
-          <span id="connection-label">Offline</span>
+          <span id="connection-label">Agent offline</span>
+        </span>
+        <span id="llm-pill" class="status-pill offline" role="status">
+          <span class="dot" aria-hidden="true"></span>
+          <span id="llm-pill-label">AI analysis offline</span>
         </span>
         <button id="refresh-btn" class="btn ghost" type="button">Refresh</button>
         <button id="logout-btn" class="btn ghost hidden" type="button">Sign out</button>
@@ -35,8 +39,8 @@
         <form id="login-form" class="login-card">
           <p class="eyebrow">Operator access</p>
           <h2>Sign in to Sentinel</h2>
-          <p class="muted">Enter the API token for this instance. The token stays in an HttpOnly session cookie.</p>
-          <label for="token">API token</label>
+          <p class="muted">Enter the Cloud Sentinel operator token. This is not the AI provider API key. The token stays in an HttpOnly session cookie.</p>
+          <label for="token">Operator token</label>
           <input id="token" name="token" type="password" autocomplete="current-password" spellcheck="false" required>
           <p id="login-error" class="form-error" role="alert"></p>
           <button id="login-btn" class="btn primary full" type="submit">Sign in</button>
@@ -46,11 +50,83 @@
       <div id="app-view" class="app-view hidden">
         <section class="hero">
           <div>
-            <p class="eyebrow">Operations overview</p>
-            <h2>Threat posture</h2>
-            <p class="muted">Live host telemetry and model triage results.</p>
+            <p class="eyebrow">Live operations</p>
+            <h2>Node, agent, and model in one view</h2>
+            <p class="muted">Watch the target node write logs. The agent reads new lines, batches them, and asks the LLM for a triage.</p>
           </div>
           <button id="trigger-btn" class="btn primary" type="button">Run analysis now</button>
+        </section>
+
+        <section class="status-grid" aria-label="System status">
+          <article class="status-card node-card">
+            <div class="status-card-head">
+              <div>
+                <p class="eyebrow">Target node</p>
+                <h3>Log source</h3>
+              </div>
+              <span id="node-status" class="status-chip offline">Offline</span>
+            </div>
+            <p id="node-summary" class="muted">Start the log node to create live traffic.</p>
+            <div class="mini-grid">
+              <div><span>Scenario</span><strong id="node-scenario">--</strong></div>
+              <div><span>Rate</span><strong id="node-rate">--</strong></div>
+              <div><span>Lines</span><strong id="node-lines">--</strong></div>
+              <div><span>Last line</span><strong id="node-last">--</strong></div>
+            </div>
+            <div class="node-files">
+              <span>Auth <strong id="node-auth-size">--</strong></span>
+              <span>Access <strong id="node-access-size">--</strong></span>
+            </div>
+            <div id="node-scenario-controls" class="scenario-row" aria-label="Traffic scenario">
+              <button class="chip-btn" data-scenario="benign" type="button">Benign</button>
+              <button class="chip-btn" data-scenario="brute_force" type="button">Brute force</button>
+              <button class="chip-btn" data-scenario="probe_scan" type="button">Probe scan</button>
+              <button class="chip-btn" data-scenario="mixed" type="button">Mixed</button>
+              <button class="chip-btn" data-scenario="burst" type="button">Burst</button>
+            </div>
+            <div id="node-controls" class="control-row">
+              <button id="node-pause" class="btn ghost small" type="button">Pause</button>
+              <button id="node-resume" class="btn ghost small" type="button">Resume</button>
+            </div>
+          </article>
+
+          <article class="status-card agent-card">
+            <div class="status-card-head">
+              <div>
+                <p class="eyebrow">Target agent</p>
+                <h3>Log ingestion</h3>
+              </div>
+              <span id="agent-status" class="status-chip offline">Offline</span>
+            </div>
+            <p class="muted">New lines are read without replaying the old window.</p>
+            <div class="mini-grid">
+              <div><span>Last read</span><strong id="agent-read">--</strong></div>
+              <div><span>Pending</span><strong id="agent-pending">--</strong></div>
+              <div><span>Batch</span><strong id="agent-batch">--</strong></div>
+              <div><span>Next check</span><strong id="agent-next">--</strong></div>
+              <div><span>Total lines</span><strong id="agent-total">--</strong></div>
+              <div><span>Interval</span><strong id="agent-interval">--</strong></div>
+            </div>
+            <p id="agent-paths" class="file-paths">--</p>
+          </article>
+
+          <article class="status-card llm-card">
+            <div class="status-card-head">
+              <div>
+                <p class="eyebrow">AI analysis</p>
+                <h3 id="llm-node-title">AI analysis</h3>
+              </div>
+              <span id="llm-node-status" class="status-chip offline">Offline</span>
+            </div>
+            <p id="llm-node-model" class="muted">AI analysis is not checked.</p>
+            <div class="mini-grid">
+              <div><span>Endpoint</span><strong id="llm-node-host">--</strong></div>
+              <div><span>Latency</span><strong id="llm-node-latency">--</strong></div>
+              <div><span>Reasoning</span><strong id="llm-node-reasoning">--</strong></div>
+              <div><span>AI key</span><strong id="llm-node-key">--</strong></div>
+            </div>
+            <p class="muted small-note">The agent sends sanitized log batches to the AI analysis service. The operator token is separate from the AI API key.</p>
+          </article>
         </section>
 
         <section class="telemetry-grid" aria-label="Host telemetry">
@@ -87,23 +163,44 @@
             <strong id="telemetry-updated">--</strong>
             <span class="metric-hint">Dashboard refresh</span>
           </article>
-          <article class="metric">
-            <span class="metric-label">Inference node</span>
-            <strong id="llm-node-status">--</strong>
-            <span class="metric-hint" id="llm-node-model">Not checked</span>
-          </article>
         </section>
 
-        <section class="panel">
-          <div class="panel-header">
-            <div>
-              <h3>Incident timeline</h3>
-              <p class="muted">Newest model assessments first.</p>
+        <div class="content-grid">
+          <section class="panel logs-panel">
+            <div class="panel-header">
+              <div>
+                <h3>Live log stream</h3>
+                <p class="muted">Sanitized lines from the target node.</p>
+              </div>
+              <span id="log-count" class="count">0 lines</span>
             </div>
-            <span id="incident-count" class="count">0 incidents</span>
-          </div>
-          <div id="timeline" class="timeline"></div>
-        </section>
+            <div class="log-toolbar">
+              <label>
+                <span class="sr-only">Log source</span>
+                <select id="log-source">
+                  <option value="all">All sources</option>
+                  <option value="auth">Auth log</option>
+                  <option value="access">Access log</option>
+                </select>
+              </label>
+              <label class="check"><input id="log-autoscroll" type="checkbox" checked> Auto-scroll</label>
+              <label class="check"><input id="log-pause-display" type="checkbox"> Pause display</label>
+              <button id="log-clear" class="btn ghost small" type="button">Clear</button>
+            </div>
+            <div id="log-stream" class="log-stream" aria-live="polite"></div>
+          </section>
+
+          <section class="panel timeline-panel">
+            <div class="panel-header">
+              <div>
+                <h3>Incident timeline</h3>
+                <p class="muted">Newest model assessments first.</p>
+              </div>
+              <span id="incident-count" class="count">0 incidents</span>
+            </div>
+            <div id="timeline" class="timeline"></div>
+          </section>
+        </div>
 
         <section class="panel">
           <div class="panel-header">

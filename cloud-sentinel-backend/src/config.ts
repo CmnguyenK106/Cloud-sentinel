@@ -11,15 +11,40 @@ const RawConfigSchema = z
     AUTH_LOG_PATH: z.string().min(1).default("./mock_logs/auth.log"),
     ACCESS_LOG_PATH: z.string().min(1).default("./mock_logs/access.log"),
     DB_PATH: z.string().min(1).default("./sentinel_local.db"),
-    SLIDING_WINDOW_LINES: z.coerce.number().int().min(1).max(500).default(25),
+    SLIDING_WINDOW_LINES: z.coerce.number().int().min(1).max(500).default(50),
     TAIL_BYTES: z.coerce.number().int().min(1024).max(1_048_576).default(16_384),
     POLL_INTERVAL_MS: z.coerce.number().int().min(1_000).max(86_400_000).default(60_000),
     RETENTION_DAYS: z.coerce.number().int().min(1).max(3_650).default(30),
 
+    LOG_READ_INTERVAL_MS: z.coerce.number().int().min(250).max(60_000).default(1_000),
+    BATCH_MAX_LINES: z.coerce.number().int().min(1).max(500).default(40),
+    BATCH_MAX_WAIT_MS: z.coerce.number().int().min(1_000).max(300_000).default(10_000),
+    ANALYSIS_MIN_INTERVAL_MS: z.coerce.number().int().min(1_000).max(3_600_000).default(30_000),
+    LIVE_LOG_LINES: z.coerce.number().int().min(50).max(5_000).default(300),
+    LOG_START_AT: z.enum(["end", "beginning"]).default("end"),
+    LOG_NODE_URL: z
+      .preprocess(
+        (value) => (value === "" ? undefined : value),
+        z.string().url().optional(),
+      ),
+    LOG_NODE_TOKEN: z.string().default(""),
+
     LLM_MODE: z.enum(["mock", "remote"]).default("mock"),
     LLM_BASE_URL: z.string().url().optional(),
-    LLM_MODEL: z.string().min(1).default("drawais/Qwen3.5-9B-AWQ-INT4"),
+    LLM_CHAT_PATH: z.string().regex(/^\//).default("/v1/chat/completions"),
+    LLM_MODELS_PATH: z.string().regex(/^\//).default("/v1/models"),
+    LLM_MODEL: z.string().min(1).default("deepseek-flash"),
     LLM_API_KEY: z.string().default(""),
+    LLM_RESPONSE_FORMAT: z
+      .enum(["json_schema", "json_object"])
+      .default("json_schema"),
+    LLM_THINKING: z
+      .enum(["default", "enabled", "disabled"])
+      .default("default"),
+    LLM_REASONING_EFFORT: z
+      .enum(["default", "low", "high", "max"])
+      .default("default"),
+    LLM_MAX_TOKENS: z.coerce.number().int().min(128).max(8_192).default(512),
     LLM_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(600_000).default(120_000),
     LLM_MAX_RETRIES: z.coerce.number().int().min(0).max(5).default(2),
 
@@ -28,6 +53,7 @@ const RawConfigSchema = z
     WEBHOOK_URL: z.string().optional().default(""),
     WEBHOOK_FORMAT: z.enum(["discord", "slack"]).default("discord"),
 
+    CLOUD_PROVIDER: z.enum(["aws", "oci", "local"]).default("oci"),
     IMDS_ENABLED: z
       .string()
       .default("true")

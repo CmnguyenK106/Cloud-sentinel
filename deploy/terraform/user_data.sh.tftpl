@@ -1,0 +1,48 @@
+#!/bin/bash
+set -euxo pipefail
+
+exec > >(tee -a /var/log/cloud-sentinel-bootstrap.log) 2>&1
+
+export DEBIAN_FRONTEND=noninteractive
+apt-get update
+apt-get install -y --no-install-recommends ca-certificates curl unzip
+
+ARCH="$(dpkg --print-architecture)"
+AWS_ARCH="x86_64"
+if [ "$ARCH" = "arm64" ]; then
+  AWS_ARCH="aarch64"
+fi
+
+curl -fsSL \
+  "https://awscli.amazonaws.com/awscli-exe-linux-$AWS_ARCH.zip" \
+  -o /tmp/awscliv2.zip
+unzip -q /tmp/awscliv2.zip -d /tmp
+/tmp/aws/install --update
+rm -rf /tmp/aws /tmp/awscliv2.zip
+
+aws s3 cp \
+  "s3://${bucket}/artifacts/backend.zip" \
+  /tmp/backend.zip \
+  --region "${region}"
+
+aws s3 cp \
+  "s3://${bucket}/artifacts/aws-scripts.zip" \
+  /tmp/aws-scripts.zip \
+  --region "${region}"
+
+mkdir -p /tmp/cloud-sentinel-backend /tmp/cloud-sentinel-aws
+unzip -q /tmp/backend.zip -d /tmp/cloud-sentinel-backend
+unzip -q /tmp/aws-scripts.zip -d /tmp/cloud-sentinel-aws
+
+chmod +x /tmp/cloud-sentinel-aws/install.sh
+DOMAIN='${domain}' \
+EMAIL='${email}' \
+/tmp/cloud-sentinel-aws/install.sh /tmp/cloud-sentinel-backend
+
+AWS_REGION='${region}' \
+PARAM_PREFIX='${ssm_prefix}' \
+/opt/cloud-sentinel/deploy/fetch-ssm-secrets.sh
+
+systemctl enable --now cloud-sentinel
+
+echo "Cloud Sentinel bootstrap complete."

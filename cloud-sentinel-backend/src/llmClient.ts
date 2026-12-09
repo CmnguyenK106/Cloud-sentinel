@@ -16,6 +16,12 @@ Classification rules:
 - Routine GET / or /health 200 OK traffic -> BENIGN (LOW)
 Return compact JSON that matches the enforced schema.`;
 
+const JSON_OUTPUT_INSTRUCTIONS = `Return only one JSON object. Do not add markdown or text.
+Use one of these threat categories: BRUTE_FORCE, PROBE_SCAN, AUTH_FAILURE, BENIGN.
+Use one of these severities: LOW, MEDIUM, HIGH, CRITICAL.
+Example JSON:
+{"threat_category":"BRUTE_FORCE","severity":"HIGH","summary":"Repeated failed SSH logins from one source.","iocs":[{"source_ip":"185.220.101.45","target_account":"root","queried_path":"/"}],"recommended_mitigation":["Disable SSH password authentication."]}`;
+
 const DEFAULT_TIMEOUT_MS = 120_000;
 const DEFAULT_MAX_RETRIES = 2;
 const MAX_BACKOFF_MS = 2_000;
@@ -33,6 +39,11 @@ export interface HttpLlmClientOptions {
   baseUrl: string;
   apiKey: string;
   model: string;
+  chatPath?: string;
+  responseFormat?: "json_schema" | "json_object";
+  thinking?: "default" | "enabled" | "disabled";
+  reasoningEffort?: "default" | "low" | "high" | "max";
+  maxTokens?: number;
   timeoutMs?: number;
   maxRetries?: number;
   logger: Logger;
@@ -53,6 +64,7 @@ export interface LlmStatusCheckerOptions {
   baseUrl: string;
   apiKey: string;
   model: string;
+  modelsPath?: string;
   timeoutMs?: number;
   cacheTtlMs?: number;
   fetchImpl?: typeof fetch;
@@ -67,6 +79,7 @@ export function createLlmStatusChecker(
   const timeoutMs = options.timeoutMs ?? 5_000;
   const cacheTtlMs = options.cacheTtlMs ?? 15_000;
   const fetchImpl = options.fetchImpl ?? fetch;
+  const modelsPath = options.modelsPath ?? "/v1/models";
   let host = "unknown";
   try {
     host = new URL(baseUrl).host;
@@ -89,7 +102,7 @@ export function createLlmStatusChecker(
         headers.Authorization = `Bearer ${options.apiKey}`;
       }
 
-      const response = await fetchImpl(`${baseUrl}/v1/models`, {
+      const response = await fetchImpl(`${baseUrl}${modelsPath}`, {
         headers,
         signal: AbortSignal.timeout(timeoutMs),
       });
@@ -227,7 +240,20 @@ function errorMessage(error: unknown): string {
 
 export function createHttpLlmClient(options: HttpLlmClientOptions): LlmClient {
   const baseUrl = options.baseUrl.replace(/\/+$/, "");
-  const endpoint = `${baseUrl}/v1/chat/completions`;
+  const chatPath = options.chatPath ?? "/v1/chat/completions";
+  const endpoint = `${baseUrl}${chatPath}`;
+  const responseFormat = options.responseFormat ?? "json_schema";
+  const thinking = options.thinking ?? "default";
+  const reasoningEffort = options.reasoningEffort ?? "default";
+  const configuredMaxTokens = options.maxTokens ?? 512;
+  const maxTokens =
+    thinking === "disabled"
+      ? configuredMaxTokens
+      : Math.max(configuredMaxTokens, 2_048);
+  const systemPrompt =
+    responseFormat === "json_object"
+      ? `${STATIC_SYSTEM_PROMPT}\n${JSON_OUTPUT_INSTRUCTIONS}`
+      : STATIC_SYSTEM_PROMPT;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const maxRetries = options.maxRetries ?? DEFAULT_MAX_RETRIES;
   const fetchImpl = options.fetchImpl ?? fetch;
@@ -244,30 +270,43 @@ export function createHttpLlmClient(options: HttpLlmClientOptions): LlmClient {
       headers.Authorization = `Bearer ${options.apiKey}`;
     }
 
+    const requestBody: Record<string, unknown> = {
+      model: options.model,
+      messages: [
+        { role: "system", content: systemPrompt },
+        {
+          role: "user",
+          content: `TELEMETRY: ${JSON.stringify(input.telemetry)}\n\n${input.logs}`,
+        },
+      ],
+      temperature: 0,
+      max_tokens: maxTokens,
+      stream: false,
+      response_format:
+        responseFormat === "json_object"
+          ? { type: "json_object" }
+          : {
+              type: "json_schema",
+              json_schema: {
+                name: "triage_schema",
+                strict: true,
+                schema: VLLM_JSON_SCHEMA,
+              },
+            },
+    };
+
+    if (thinking !== "default") {
+      requestBody.thinking = { type: thinking };
+    }
+
+    if (reasoningEffort !== "default") {
+      requestBody.reasoning_effort = reasoningEffort;
+    }
+
     const response = await fetchImpl(endpoint, {
       method: "POST",
       headers,
-      body: JSON.stringify({
-        model: options.model,
-        messages: [
-          { role: "system", content: STATIC_SYSTEM_PROMPT },
-          {
-            role: "user",
-            content: `TELEMETRY: ${JSON.stringify(input.telemetry)}\n\n${input.logs}`,
-          },
-        ],
-        temperature: 0,
-        max_tokens: 512,
-        stream: false,
-        response_format: {
-          type: "json_schema",
-          json_schema: {
-            name: "triage_schema",
-            strict: true,
-            schema: VLLM_JSON_SCHEMA,
-          },
-        },
-      }),
+      body: JSON.stringify(requestBody),
       signal: AbortSignal.timeout(timeoutMs),
     });
 
@@ -276,7 +315,7 @@ export function createHttpLlmClient(options: HttpLlmClientOptions): LlmClient {
     if (!response.ok) {
       const retryable = response.status === 429 || response.status >= 500;
       throw new LlmRequestError(
-        `vLLM HTTP ${response.status}: ${bodyText.slice(0, 500)}`,
+        `LLM HTTP ${response.status}: ${bodyText.slice(0, 500)}`,
         retryable,
         response.status,
       );
@@ -286,26 +325,31 @@ export function createHttpLlmClient(options: HttpLlmClientOptions): LlmClient {
     try {
       payload = JSON.parse(bodyText) as ChatCompletionResponse;
     } catch {
-      throw new LlmRequestError("vLLM returned invalid response JSON", false);
+      throw new LlmRequestError("LLM returned invalid response JSON", false);
     }
 
     const content = extractContent(payload.choices?.[0]?.message?.content);
-    if (!content) {
-      throw new LlmRequestError("vLLM returned an empty completion", false);
+    if (!content || !content.trim()) {
+      throw new LlmRequestError("LLM returned an empty completion", true);
     }
+
+    const cleaned = content
+      .trim()
+      .replace(/^```(?:json)?\s*/i, "")
+      .replace(/\s*```$/i, "");
 
     let parsed: unknown;
     try {
-      parsed = JSON.parse(content);
+      parsed = JSON.parse(cleaned);
     } catch {
-      throw new LlmRequestError("vLLM completion is not valid JSON", false);
+      throw new LlmRequestError("LLM completion is not valid JSON", false);
     }
 
     try {
       return TriageEvaluationSchema.parse(parsed);
     } catch (error) {
       throw new LlmRequestError(
-        `vLLM completion failed schema validation: ${errorMessage(error)}`,
+        `LLM completion failed schema validation: ${errorMessage(error)}`,
         false,
       );
     }

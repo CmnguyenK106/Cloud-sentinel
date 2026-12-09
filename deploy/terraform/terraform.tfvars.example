@@ -1,0 +1,22 @@
+aws_region     = "ap-southeast-1"
+project_name   = "cloud-sentinel"
+environment    = "prod"
+instance_type  = "t3.micro"
+
+ssh_cidr = ""
+key_name = ""
+
+domain_name       = ""
+letsencrypt_email = ""
+
+deepseek_api_key = "REPLACE_WITH_DEEPSEEK_API_KEY"
+api_auth_token   = "REPLACE_WITH_AT_LEAST_32_RANDOM_CHARACTERS"
+
+webhook_url    = ""
+webhook_format = "discord"
+
+alert_email      = ""
+budget_limit_usd = 5
+
+backup_retention_days = 14
+log_retention_days    = 14

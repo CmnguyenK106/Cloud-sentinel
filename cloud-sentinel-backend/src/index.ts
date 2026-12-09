@@ -6,6 +6,8 @@ import {
   createHttpLlmClient,
   createLlmStatusChecker,
 } from "./llmClient.js";
+import { createLogNodeClient } from "./logNodeClient.js";
+import { createLogStream } from "./logStream.js";
 import { createLogger } from "./logger.js";
 import type { IncidentRecord } from "./schema.js";
 import {
@@ -38,6 +40,11 @@ const llm = createHttpLlmClient({
   baseUrl: llmBaseUrl,
   apiKey: CONFIG.LLM_API_KEY,
   model: CONFIG.LLM_MODEL,
+  chatPath: CONFIG.LLM_CHAT_PATH,
+  responseFormat: CONFIG.LLM_RESPONSE_FORMAT,
+  thinking: CONFIG.LLM_THINKING,
+  reasoningEffort: CONFIG.LLM_REASONING_EFFORT,
+  maxTokens: CONFIG.LLM_MAX_TOKENS,
   timeoutMs: CONFIG.LLM_TIMEOUT_MS,
   maxRetries: CONFIG.LLM_MAX_RETRIES,
   logger,
@@ -47,9 +54,30 @@ const getLlmStatus = createLlmStatusChecker({
   baseUrl: llmBaseUrl,
   apiKey: CONFIG.LLM_API_KEY,
   model: CONFIG.LLM_MODEL,
+  modelsPath: CONFIG.LLM_MODELS_PATH,
   timeoutMs: 5_000,
   cacheTtlMs: 15_000,
 });
+
+const logStream = createLogStream({
+  authLogPath: CONFIG.AUTH_LOG_PATH,
+  accessLogPath: CONFIG.ACCESS_LOG_PATH,
+  windowLines: CONFIG.SLIDING_WINDOW_LINES,
+  liveLogLines: CONFIG.LIVE_LOG_LINES,
+  startAt: CONFIG.LOG_START_AT,
+  readIntervalMs: CONFIG.LOG_READ_INTERVAL_MS,
+  batchMaxLines: CONFIG.BATCH_MAX_LINES,
+  batchMaxWaitMs: CONFIG.BATCH_MAX_WAIT_MS,
+  analysisMinIntervalMs: CONFIG.ANALYSIS_MIN_INTERVAL_MS,
+});
+
+const logNode = CONFIG.LOG_NODE_URL
+  ? createLogNodeClient({
+      baseUrl: CONFIG.LOG_NODE_URL,
+      token: CONFIG.LOG_NODE_TOKEN,
+      logger,
+    })
+  : undefined;
 
 const events = new EventBus<IncidentRecord>();
 
@@ -62,6 +90,7 @@ const notifyWebhook = createWebhookNotifier({
 const getTelemetry = () =>
   collectHostTelemetry({
     environment: CONFIG.NODE_ENV,
+    cloudProvider: CONFIG.CLOUD_PROVIDER,
     imdsEnabled: CONFIG.IMDS_ENABLED,
     ociInstanceId: CONFIG.OCI_INSTANCE_ID || undefined,
     ociShape: CONFIG.OCI_SHAPE || undefined,
@@ -88,29 +117,50 @@ const app = createApp({
   logger,
   events,
   getLlmStatus,
+  logStream,
+  logNode,
 });
 
-let pollInProgress = false;
+let logTickInProgress = false;
+let analysisInProgress = false;
 
-const poll = async (): Promise<void> => {
-  if (pollInProgress) {
+const tickLogs = async (): Promise<void> => {
+  if (logTickInProgress) {
     return;
   }
 
-  pollInProgress = true;
+  logTickInProgress = true;
   try {
-    const result = await triage.run(false);
-    if (!result.created) {
-      logger.debug("triage.unchanged", {
-        incident_id: result.record.id,
-      });
+    const batch = await logStream.tick();
+    if (!batch) {
+      return;
     }
-  } catch (error) {
-    logger.error("triage.poll_failed", {
-      error: error instanceof Error ? error.message : String(error),
-    });
+
+    if (analysisInProgress) {
+      logStream.requeue(batch);
+      return;
+    }
+
+    analysisInProgress = true;
+    try {
+      const result = await triage.run(false, batch.window);
+      logger.info("triage.batch", {
+        batch_id: batch.batch_id,
+        lines: batch.entries.length,
+        incident_id: result.record.id,
+        created: result.created,
+      });
+    } catch (error) {
+      logStream.requeue(batch);
+      logger.error("triage.batch_failed", {
+        batch_id: batch.batch_id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      analysisInProgress = false;
+    }
   } finally {
-    pollInProgress = false;
+    logTickInProgress = false;
   }
 };
 
@@ -132,11 +182,11 @@ const server = serve(
   },
 );
 
-const pollTimer = setInterval(() => {
-  void poll();
-}, CONFIG.POLL_INTERVAL_MS);
+const logTimer = setInterval(() => {
+  void tickLogs();
+}, CONFIG.LOG_READ_INTERVAL_MS);
 
-void poll();
+void tickLogs();
 
 let shuttingDown = false;
 
@@ -147,7 +197,7 @@ const shutdown = (signal: string): void => {
   shuttingDown = true;
 
   logger.info("server.shutdown", { signal });
-  clearInterval(pollTimer);
+  clearInterval(logTimer);
 
   const forceExit = setTimeout(() => {
     logger.error("server.shutdown_timeout");

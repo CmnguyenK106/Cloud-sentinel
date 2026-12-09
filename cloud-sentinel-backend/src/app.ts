@@ -9,6 +9,8 @@ import { createAuthService } from "./auth.js";
 import type { AppConfig } from "./config.js";
 import type { EventBus } from "./events.js";
 import type { LlmStatus } from "./llmClient.js";
+import type { LogNodeClient } from "./logNodeClient.js";
+import type { LogStreamService } from "./logStream.js";
 import type { Logger } from "./logger.js";
 import { createRateLimiter } from "./rateLimit.js";
 import { SeveritySchema, type IncidentRecord } from "./schema.js";
@@ -26,6 +28,22 @@ const IncidentsQuerySchema = z.object({
   search: z.string().trim().max(200).optional(),
 });
 
+const LogScenarioSchema = z.enum([
+  "benign",
+  "brute_force",
+  "probe_scan",
+  "mixed",
+  "burst",
+]);
+
+const LogRateSchema = z.object({
+  lines_per_second: z.coerce.number().min(0.1).max(20),
+});
+
+const LogLimitSchema = z.object({
+  limit: z.coerce.number().int().min(1).max(1_000).default(200),
+});
+
 export interface AppDependencies {
   config: AppConfig;
   repository: IncidentRepository;
@@ -34,6 +52,8 @@ export interface AppDependencies {
   logger: Logger;
   events: EventBus<IncidentRecord>;
   getLlmStatus?: () => Promise<LlmStatus>;
+  logStream?: LogStreamService;
+  logNode?: LogNodeClient;
   startedAt?: number;
 }
 
@@ -49,6 +69,37 @@ function flattenForensics(incidents: IncidentRecord[]) {
   );
 }
 
+function llmProviderLabel(config: AppConfig): string {
+  if (config.LLM_MODE === "mock") {
+    return "Mock LLM";
+  }
+
+  try {
+    const host = new URL(config.LLM_BASE_URL ?? "").hostname;
+    if (host === "api.deepseek.com" || host.endsWith(".deepseek.com")) {
+      return "DeepSeek API";
+    }
+    if (host === "api.openai.com" || host.endsWith(".openai.com")) {
+      return "OpenAI API";
+    }
+  } catch {
+    return "OpenAI-compatible LLM";
+  }
+
+  return "OpenAI-compatible LLM";
+}
+
+function llmRuntimeInfo(config: AppConfig): Record<string, unknown> {
+  return {
+    provider: llmProviderLabel(config),
+    chat_path: config.LLM_CHAT_PATH,
+    response_format: config.LLM_RESPONSE_FORMAT,
+    thinking: config.LLM_THINKING,
+    reasoning_effort: config.LLM_REASONING_EFFORT,
+    api_key_configured: config.LLM_API_KEY.length > 0,
+  };
+}
+
 export function createApp(dependencies: AppDependencies): Hono {
   const {
     config,
@@ -58,6 +109,8 @@ export function createApp(dependencies: AppDependencies): Hono {
     logger,
     events,
     getLlmStatus,
+    logStream,
+    logNode,
   } = dependencies;
   const startedAt = dependencies.startedAt ?? Date.now();
 
@@ -76,6 +129,12 @@ export function createApp(dependencies: AppDependencies): Hono {
     windowMs: 60_000,
     max: 6,
     keyPrefix: "trigger",
+  });
+
+  const logControlLimiter = createRateLimiter({
+    windowMs: 60_000,
+    max: 30,
+    keyPrefix: "log-control",
   });
 
   const app = new Hono();
@@ -147,6 +206,7 @@ export function createApp(dependencies: AppDependencies): Hono {
     if (!getLlmStatus) {
       return context.json(
         {
+          ...llmRuntimeInfo(config),
           reachable: false,
           base_url_host: "not-configured",
           model: config.LLM_MODEL,
@@ -159,10 +219,14 @@ export function createApp(dependencies: AppDependencies): Hono {
     }
 
     try {
-      return context.json(await getLlmStatus());
+      return context.json({
+        ...(await getLlmStatus()),
+        ...llmRuntimeInfo(config),
+      });
     } catch (error) {
       return context.json(
         {
+          ...llmRuntimeInfo(config),
           reachable: false,
           base_url_host: "unknown",
           model: config.LLM_MODEL,
@@ -259,6 +323,194 @@ export function createApp(dependencies: AppDependencies): Hono {
     });
   });
 
+  app.get("/api/logs/status", auth.middleware, async (context) => {
+    const agent = logStream ? logStream.getStatus() : null;
+    const node = logNode
+      ? await logNode.status()
+      : {
+          reachable: false,
+          configured: false,
+          mode: "host" as const,
+          error: "Host log mode",
+        };
+
+    return context.json({
+      agent,
+      node,
+      server_time: new Date().toISOString(),
+    });
+  });
+
+  app.get("/api/logs/recent", auth.middleware, (context) => {
+    const parsed = LogLimitSchema.safeParse({
+      limit: context.req.query("limit"),
+    });
+
+    if (!parsed.success) {
+      return context.json({ error: "invalid_query" }, 400);
+    }
+
+    return context.json({
+      lines: logStream ? logStream.getRecent(parsed.data.limit) : [],
+      server_time: new Date().toISOString(),
+    });
+  });
+
+  app.get("/api/logs/stream", auth.middleware, (context) => {
+    if (!logStream) {
+      return context.json({ error: "log_stream_unavailable" }, 503);
+    }
+
+    context.header("Cache-Control", "no-cache");
+    context.header("X-Accel-Buffering", "no");
+
+    return streamSSE(context, async (stream) => {
+      let closed = false;
+      let unsubscribe = (): void => undefined;
+
+      const send = (event: string, data: unknown): void => {
+        if (closed) {
+          return;
+        }
+        void stream
+          .writeSSE({
+            event,
+            data: JSON.stringify(data),
+          })
+          .catch(() => {
+            closed = true;
+          });
+      };
+
+      unsubscribe = logStream.subscribe((entries) => {
+        send("log_batch", entries);
+      });
+
+      stream.onAbort(() => {
+        closed = true;
+        unsubscribe();
+      });
+
+      send("connected", {
+        status: "ok",
+        server_time: new Date().toISOString(),
+      });
+
+      while (!closed) {
+        await stream.sleep(15_000);
+        if (closed) {
+          break;
+        }
+        try {
+          await stream.writeSSE({
+            event: "heartbeat",
+            data: JSON.stringify({ time: new Date().toISOString() }),
+          });
+        } catch {
+          closed = true;
+        }
+      }
+
+      unsubscribe();
+    });
+  });
+
+  app.post(
+    "/api/logs/scenario",
+    auth.middleware,
+    logControlLimiter,
+    async (context) => {
+      const payload = await context.req.json().catch(() => null);
+      const parsed = z
+        .object({ scenario: LogScenarioSchema })
+        .safeParse(payload);
+
+      if (!parsed.success) {
+        return context.json({ error: "invalid_request" }, 400);
+      }
+      if (!logNode) {
+        return context.json({ error: "log_node_unavailable" }, 503);
+      }
+
+      try {
+        await logNode.setScenario(parsed.data.scenario);
+        return context.json({ status: "ok", scenario: parsed.data.scenario });
+      } catch (error) {
+        logger.warn("log_node.scenario_failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return context.json({ error: "log_node_unavailable" }, 502);
+      }
+    },
+  );
+
+  app.post(
+    "/api/logs/rate",
+    auth.middleware,
+    logControlLimiter,
+    async (context) => {
+      const payload = await context.req.json().catch(() => null);
+      const parsed = LogRateSchema.safeParse(payload);
+
+      if (!parsed.success) {
+        return context.json({ error: "invalid_request" }, 400);
+      }
+      if (!logNode) {
+        return context.json({ error: "log_node_unavailable" }, 503);
+      }
+
+      try {
+        await logNode.setRate(parsed.data.lines_per_second);
+        return context.json({ status: "ok", lines_per_second: parsed.data.lines_per_second });
+      } catch (error) {
+        logger.warn("log_node.rate_failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return context.json({ error: "log_node_unavailable" }, 502);
+      }
+    },
+  );
+
+  app.post(
+    "/api/logs/pause",
+    auth.middleware,
+    logControlLimiter,
+    async (context) => {
+      if (!logNode) {
+        return context.json({ error: "log_node_unavailable" }, 503);
+      }
+      try {
+        await logNode.pause();
+        return context.json({ status: "ok", paused: true });
+      } catch (error) {
+        logger.warn("log_node.pause_failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return context.json({ error: "log_node_unavailable" }, 502);
+      }
+    },
+  );
+
+  app.post(
+    "/api/logs/resume",
+    auth.middleware,
+    logControlLimiter,
+    async (context) => {
+      if (!logNode) {
+        return context.json({ error: "log_node_unavailable" }, 503);
+      }
+      try {
+        await logNode.resume();
+        return context.json({ status: "ok", paused: false });
+      } catch (error) {
+        logger.warn("log_node.resume_failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return context.json({ error: "log_node_unavailable" }, 502);
+      }
+    },
+  );
+
   app.post(
     "/api/triage/trigger",
     auth.middleware,
@@ -338,6 +590,10 @@ export function createApp(dependencies: AppDependencies): Hono {
     });
   });
 
+  app.use("/*", async (context, next) => {
+    context.header("Cache-Control", "no-store");
+    await next();
+  });
   app.use("/*", serveStatic({ root: "./public" }));
 
   app.onError((error, context) => {

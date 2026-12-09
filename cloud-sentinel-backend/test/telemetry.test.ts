@@ -52,6 +52,52 @@ describe("collectHostTelemetry", () => {
     expect(telemetry.oci_ad).toBe("AD-1");
   });
 
+  it("reads AWS IMDSv2 metadata", async () => {
+    const instanceId = "i-0123456789abcdef0";
+    const fetchImpl = vi.fn(
+      async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith("/latest/api/token")) {
+          expect(init?.method).toBe("PUT");
+          expect(
+            (init?.headers as Record<string, string>)[
+              "X-aws-ec2-metadata-token-ttl-seconds"
+            ],
+          ).toBe("21600");
+          return new Response("aws-token", { status: 200 });
+        }
+
+        const headers = init?.headers as Record<string, string>;
+        expect(headers["X-aws-ec2-metadata-token"]).toBe("aws-token");
+
+        if (url.endsWith("/instance-id")) {
+          return new Response(instanceId, { status: 200 });
+        }
+        if (url.endsWith("/instance-type")) {
+          return new Response("t3.micro", { status: 200 });
+        }
+        if (url.endsWith("/placement/availability-zone")) {
+          return new Response("ap-southeast-1a", { status: 200 });
+        }
+        return new Response("not found", { status: 404 });
+      },
+    );
+
+    const telemetry = await collectHostTelemetry({
+      environment: "production",
+      cloudProvider: "aws",
+      imdsEnabled: true,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      awsTokenUrl: "http://169.254.169.254/latest/api/token",
+      awsMetadataUrl: "http://169.254.169.254/latest/meta-data",
+    });
+
+    expect(telemetry.cloud_provider).toBe("aws");
+    expect(telemetry.oci_instance_id).toBe(`...${instanceId.slice(-12)}`);
+    expect(telemetry.oci_shape).toBe("t3.micro");
+    expect(telemetry.oci_ad).toBe("ap-southeast-1a");
+  });
+
   it("uses fallback values when IMDS fails", async () => {
     const fetchImpl = vi.fn(async () => {
       throw new Error("network down");

@@ -18,7 +18,7 @@ export interface TriageRunResult {
 }
 
 export interface TriageService {
-  run(force?: boolean): Promise<TriageRunResult>;
+  run(force?: boolean, windowOverride?: LogWindow): Promise<TriageRunResult>;
 }
 
 export interface TriageDependencies {
@@ -40,14 +40,19 @@ export function createTriageService(
 ): TriageService {
   let inFlight: Promise<TriageRunResult> | null = null;
 
-  const execute = async (force: boolean): Promise<TriageRunResult> => {
+  const execute = async (
+    force: boolean,
+    windowOverride?: LogWindow,
+  ): Promise<TriageRunResult> => {
     const readWindow = dependencies.getLogWindow ?? getSanitizedLogWindow;
-    const window = await readWindow({
-      authLogPath: dependencies.config.AUTH_LOG_PATH,
-      accessLogPath: dependencies.config.ACCESS_LOG_PATH,
-      maxLines: dependencies.config.SLIDING_WINDOW_LINES,
-      maxBytes: dependencies.config.TAIL_BYTES,
-    });
+    const window =
+      windowOverride ??
+      (await readWindow({
+        authLogPath: dependencies.config.AUTH_LOG_PATH,
+        accessLogPath: dependencies.config.ACCESS_LOG_PATH,
+        maxLines: dependencies.config.SLIDING_WINDOW_LINES,
+        maxBytes: dependencies.config.TAIL_BYTES,
+      }));
 
     if (!force) {
       const existing = dependencies.repository.findByWindowHash(
@@ -103,13 +108,16 @@ export function createTriageService(
   };
 
   return {
-    async run(force: boolean = false): Promise<TriageRunResult> {
+    async run(
+      force: boolean = false,
+      windowOverride?: LogWindow,
+    ): Promise<TriageRunResult> {
       if (inFlight) {
         const result = await inFlight;
         return { ...result, deduplicated: true, created: false };
       }
 
-      const promise = execute(force);
+      const promise = execute(force, windowOverride);
       inFlight = promise;
 
       try {
